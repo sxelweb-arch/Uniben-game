@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>lab</title>
+<meta name="claude:search" content="Character Lab: sliders to tune the UNIBEN Campus Life characters">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#073B3A;color:#eafff9;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden}
+#app{display:flex;flex-direction:column;height:100%}
+#stage{position:relative;flex:0 0 46%;min-height:240px;background:radial-gradient(circle at 50% 40%,#e9f4f2,#b9d4d0);touch-action:none}
+#c{width:100%;height:100%;display:block}
+#views{position:absolute;left:8px;top:8px;display:flex;gap:6px;flex-wrap:wrap}
+#views button,#walkBtn{background:rgba(7,59,58,.85);color:#fff;border:0;border-radius:14px;padding:7px 12px;font-size:13px}
+#views button.on,#walkBtn.on{background:#1fb59a;color:#042}
+#walkBtn{position:absolute;right:8px;top:8px}
+#hint{position:absolute;left:0;right:0;bottom:6px;text-align:center;font-size:12px;color:#134;opacity:.7;pointer-events:none}
+#panel{flex:1;overflow-y:auto;padding:10px 14px 90px;-webkit-overflow-scrolling:touch}
+h2{font-size:15px;margin:16px 0 6px;color:#7ff0d6;letter-spacing:.3px}
+.row{display:flex;align-items:center;gap:8px;margin:5px 0}
+.row label{flex:0 0 96px;font-size:13px}
+.row input[type=range]{flex:1;accent-color:#1fb59a;height:28px}
+.row .v{flex:0 0 40px;text-align:right;font-size:12px;opacity:.8}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.chips button{background:#0d524f;color:#eafff9;border:0;border-radius:14px;padding:8px 12px;font-size:13px}
+.chips button.on{background:#1fb59a;color:#042;font-weight:600}
+.sw{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0}
+.sw i{width:30px;height:30px;border-radius:50%;border:3px solid transparent;display:block}
+.sw i.on{border-color:#fff}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;padding:10px;background:#052d2c;border-top:1px solid #0d524f}
+#bar button{flex:1;border:0;border-radius:12px;padding:12px 6px;font-size:14px;font-weight:600;background:#0d524f;color:#fff}
+#bar button.go{background:#1fb59a;color:#042}
+#toast{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:#042;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:opacity .25s;pointer-events:none;z-index:9;max-width:90%;text-align:center}
+#toast.on{opacity:1}
+#json{width:100%;height:90px;background:#052d2c;color:#bff;border:1px solid #0d524f;border-radius:8px;font-size:11px;margin-top:6px}
+.note{font-size:12px;opacity:.75;margin:4px 0}
+#fail{display:none;padding:30px;text-align:center}
+</style></head><body>
+<div id="app">
+  <div id="stage"><canvas id="c"></canvas>
+    <div id="views"><button data-v="full" class="on">Full body</button><button data-v="face">Face</button><button data-v="top">Upper body</button></div>
+    <button id="walkBtn">Walk</button>
+    <div id="hint">Drag to turn &middot; pinch or scroll to zoom</div>
+  </div>
+  <div id="panel">
+    <h2>Preview person</h2>
+    <div class="chips" id="gender"></div>
+    <div class="chips" id="outfit"></div>
+    <div class="chips" id="hairStyle"></div>
+    <div class="note">Skin</div><div class="sw" id="skin"></div>
+    <div class="note">Hair colour</div><div class="sw" id="hair"></div>
+    <div class="note">Top</div><div class="sw" id="top"></div>
+    <div class="note">Bottom</div><div class="sw" id="bottom"></div>
+    <h2>Quick looks</h2>
+    <div class="chips" id="presets"></div>
+    <div id="sliders"></div>
+    <h2>Settings text</h2>
+    <div class="note">Tap "Copy settings" and paste it to me if you want me to lock this look into the game for good.</div>
+    <textarea id="json" readonly></textarea>
+  </div>
+</div>
+<div id="bar"><button id="reset">Reset</button><button id="copy">Copy settings</button><button id="save" class="go">Save to game</button></div>
+<div id="toast"></div>
+<div id="fail"><h2>Can't load 3D</h2><p>This page needs the internet to load Three.js. Open it from your GitHub Pages link in your normal browser.</p></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+var matCache = {};
+function M(c, e) {
+  var k = c + '_' + (e || 0);
+  if (!matCache[k]) matCache[k] = new THREE.MeshLambertMaterial({ color: c, emissive: e || 0x000000 });
+  return matCache[k];
+}
+function mk(geo, mat, x, y, z, parent, shadow) {
+  var m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  if (shadow !== false) { m.castShadow = true; m.receiveShadow = true; }
+  (parent || scene).add(m);
+  return m;
+}
+/* ---------- Stage 3 (v3 design): average adult human proportions (7.5 heads), realistic body curves, full face on EVERY character ---------- */
+var HUMAN_ALL = true;
+var PG2 = {};
+/* body tuning (1 = default). The Character Lab page saves these in localStorage 'uniben_tune'; the game reads them here. */
+var TUNE_DEFAULT = { height: 1, legLen: 1, shoulders: 1, chest: 1, waist: 1, hips: 1, thigh: 1, calf: 1, arm: 1, bust: 1, glutes: 1, neck: 1, head: 1, headW: 1, eyes: 1, nose: 1, ears: 1, lips: 1, hair: 1 };
+var TUNE = {};
+(function () { for (var k in TUNE_DEFAULT) TUNE[k] = TUNE_DEFAULT[k]; })();
+function setTune(o) {
+  for (var k in TUNE_DEFAULT) { var v = o && +o[k]; TUNE[k] = (v === v && v > 0.5 && v < 1.8) ? v : TUNE_DEFAULT[k]; }
+  PG2 = {};
+}
+function loadTune() { try { var s = localStorage.getItem('uniben_tune'); if (s) setTune(JSON.parse(s)); } catch (e) { } }
+loadTune();
+function lerpK(y, K) {   /* piecewise-linear factor along a list of [y, factor] knots */
+  if (y <= K[0][0]) return K[0][1];
+  for (var i = 1; i < K.length; i++) if (y <= K[i][0]) { var t = (y - K[i - 1][0]) / (K[i][0] - K[i - 1][0]); return K[i - 1][1] + (K[i][1] - K[i - 1][1]) * t; }
+  return K[K.length - 1][1];
+}
+function tf(a, K) { var o = []; for (var i = 0; i < a.length; i += 2) o.push(a[i] * lerpK(a[i + 1], K), a[i + 1]); return o; }
+function prof(a) { var o = []; for (var i = 0; i < a.length; i += 2) o.push(new THREE.Vector2(a[i], a[i + 1])); return o; }
+function shadeCol(c, f) {
+  var r = Math.min(255, Math.round(((c >> 16) & 255) * f)), g = Math.min(255, Math.round(((c >> 8) & 255) * f)), b = Math.min(255, Math.round((c & 255) * f));
+  return (r << 16) | (g << 8) | b;
+}
+function lightenCol(c, d) {
+  var r = Math.min(255, ((c >> 16) & 255) + d), g = Math.min(255, ((c >> 8) & 255) + d), b = Math.min(255, (c & 255) + d);
+  return (r << 16) | (g << 8) | b;
+}
+function personGeo2(lite) {
+  var k = lite ? 'lo' : 'hi';
+  if (PG2[k]) return PG2[k];
+  var s = lite ? 8 : 16, l = lite ? 6 : 9;
+  var L = function (a, n) { return new THREE.LatheGeometry(prof(a), n || s); };
+  var FACE = [0, -.19, .045, -.185, .08, -.16, .11, -.11, .135, -.04, .148, .04, .15, .09, .135, .14, .1, .175, .05, .192, 0, .197];
+  var TK = [[.2, TUNE.hips], [.42, TUNE.waist], [.68, TUNE.chest], [.93, TUNE.shoulders]];
+  var HK = [[-.12, TUNE.hips], [.3, TUNE.hips]];
+  var LK = [[-.7, TUNE.calf], [-.35, TUNE.thigh]];
+  var G = {
+    /* torso shirts (origin = crotch line; shoulders at y=.93) and trouser/hip pieces */
+    torsoF: L(tf([0, .2, .27, .2, .25, .3, .2, .42, .19, .5, .215, .62, .235, .7, .245, .78, .255, .85, .27, .9, .2, .935, .1, .96, .06, .985, 0, .99], TK)),
+    torsoFD: L(tf([0, .4, .2, .4, .19, .5, .215, .62, .235, .7, .245, .78, .255, .85, .27, .9, .2, .935, .1, .96, .06, .985, 0, .99], TK)),
+    torsoM: L(tf([0, .2, .265, .2, .255, .3, .215, .42, .225, .5, .255, .62, .275, .72, .29, .82, .315, .9, .24, .94, .12, .965, .06, .985, 0, .99], TK)),
+    pelvisF: L(tf([0, -.12, .1, -.12, .18, -.08, .235, 0, .262, .1, .265, .16, .255, .24, .235, .3], HK)),
+    pelvisM: L(tf([0, -.12, .11, -.12, .2, -.08, .25, 0, .265, .1, .265, .16, .25, .24, .24, .3], HK)),
+    skirt: L(tf([.36, 0, .33, .2, .29, .4, .24, .6, .2, .76], HK)),
+    neck: new THREE.CylinderGeometry(.052, .06, .24, l),
+    arm: L([0, -.9, .026, -.9, .031, -.86, .042, -.72, .05, -.6, .045, -.52, .06, -.4, .068, -.25, .066, -.08, .05, 0, .03, .02, 0, .03], l),
+    sleeve: L([.072, -.3, .076, -.15, .074, -.02, .05, .03, .02, .05, 0, .054], l),
+    hand: new THREE.SphereGeometry(1, l, 6),
+    leg: L(tf([0, -1.26, .034, -1.26, .04, -1.2, .046, -1.1, .05, -1.0, .068, -.85, .058, -.68, .065, -.58, .08, -.5, .105, -.3, .12, -.1, .115, 0, 0, .04], LK), l),
+    shoe: new THREE.SphereGeometry(1, l, 6),
+    sock: new THREE.CylinderGeometry(.045, .042, .14, l),
+    face: L(FACE, lite ? 12 : 24),
+    ball: new THREE.SphereGeometry(1, lite ? 6 : 12, lite ? 4 : 9),
+    pf: new THREE.SphereGeometry(1, lite ? 6 : 7, lite ? 4 : 5),
+    hairS: new THREE.SphereGeometry(1, lite ? 10 : 18, lite ? 8 : 12),
+    hairA: L([.15, .09, .135, .14, .1, .175, .05, .192, 0, .197], lite ? 12 : 24),
+    hairB: new THREE.LatheGeometry(prof([.117, -.06, .135, -.02, .148, .04, .15, .09, .135, .14, .1, .175, .05, .192, 0, .197]), lite ? 8 : 16, Math.PI * .42, Math.PI * 1.16),
+    braid: new THREE.CylinderGeometry(.022, .015, .6, 5)
+  };
+  PG2[k] = G;
+  return G;
+}
+function makePerson2(o) {
+  var lite = !!o.lite, G = personGeo2(lite), sh = !lite, male = !!o.male, T = TUNE;
+  var g = new THREE.Group();
+  var sk = M(o.skin), top = M(o.top), bot = M(o.bottom), hair = M(o.hair), hairL = M(lightenCol(o.hair, 26));
+  var style = o.hairStyle || (o.afro ? 'afro' : (o.bun ? 'bun' : 'plain'));
+  function m(geo, mat, x, y, z, parent) { return mk(geo, mat, x, y, z, parent || g, sh); }
+  function ell(geo, mat, x, y, z, sx, sy, sz, parent) { var e = m(geo, mat, x, y, z, parent); e.scale.set(sx, sy, sz); return e; }
+  var Y0 = 1.27, HIP = 1.35, SHO = 2.17, hs = male ? 1.03 : 1;
+  var HEAD = 2.517 + (T.neck - 1) * .12;
+  var upper = [];   /* everything that rides up when legs get longer */
+  /* torso + hips */
+  var tor = m(male ? G.torsoM : (o.dress ? G.torsoFD : G.torsoF), top, 0, Y0, 0); tor.scale.set(1, 1, .64); upper.push(tor);
+  if (!o.dress) { var pv = m(male ? G.pelvisM : G.pelvisF, bot, 0, Y0, 0); pv.scale.set(1, 1, .64); upper.push(pv); }
+  [-1, 1].forEach(function (sd) {
+    if (!o.dress) upper.push(ell(G.ball, bot, sd * .095 * T.hips, Y0 + .08, -.135, (male ? .09 : .1) * T.glutes, (male ? .095 : .11) * T.glutes, (male ? .085 : .095) * T.glutes, g));
+    if (!male) upper.push(ell(G.ball, top, sd * .085, Y0 + .66, .1 + .015 * T.bust, .07 * T.bust, .066 * T.bust, .045 * T.bust, g));
+  });
+  if (o.dress) { var sk2 = m(G.skirt, top, 0, Y0 - .35, 0); sk2.scale.set(1, 1, .85); upper.push(sk2); }
+  var nk = m(G.neck, sk, 0, 2.27 + (T.neck - 1) * .06, 0); nk.scale.set(1, T.neck, 1); upper.push(nk);
+  /* limbs */
+  var legL = new THREE.Group(), legR = new THREE.Group(), armL = new THREE.Group(), armR = new THREE.Group();
+  legL.position.set(-.1 * T.hips, HIP, 0); legR.position.set(.1 * T.hips, HIP, 0);
+  var armX = (male ? .335 : .295) * T.shoulders;
+  armL.position.set(-armX, SHO, 0); armR.position.set(armX, SHO, 0);
+  armL.rotation.z = -.04; armR.rotation.z = .04;
+  g.add(legL); g.add(legR); g.add(armL); g.add(armR);
+  upper.push(legL, legR, armL, armR);
+  var legMat = o.dress ? sk : bot, ls = male ? 1.0 : 1.07, LL = T.legLen;
+  [legL, legR].forEach(function (lg) { var q = m(G.leg, legMat, 0, 0, 0, lg); q.scale.set(ls, LL, ls); });
+  var shoe = M(o.shoe || 0xffffff);
+  [legL, legR].forEach(function (lg) {
+    ell(G.shoe, shoe, 0, -1.26 * LL + .06, .075, .056, .066, .2, lg);
+    if (!lite) m(G.sock, M(0xf4f4f4), 0, -1.17 * LL, 0, lg);
+  });
+  var as = (male ? 1.0 : .86) * T.arm;
+  [armL, armR].forEach(function (a, i) {
+    var q = m(G.arm, sk, 0, 0, 0, a); q.scale.set(as, 1, as);
+    if (!lite) {
+      var sv = m(G.sleeve, top, 0, 0, 0, a); sv.scale.set(as, 1, as);
+      ell(G.hand, sk, 0, -1.03, .004, .04 * as, .125, .02, a);
+      var th = ell(G.hand, sk, (i ? -1 : 1) * .035 * as, -.98, .012, .014, .055, .014, a); th.rotation.z = (i ? 1 : -1) * .3;
+    }
+  });
+  /* head group: face, features and hair all scale together */
+  var HD = new THREE.Group(); HD.position.set(0, HEAD, 0); HD.scale.set(T.head * T.headW, T.head, T.head); g.add(HD); upper.push(HD);
+  var FX = .87 * hs, FY = .93, FZ = .9;
+  ell(G.face, sk, 0, 0, 0, FX, FY, FZ, HD);
+  var es = (male ? 1.12 : 1) * T.ears;
+  ell(G.ball, sk, -.131, -.005, -.008, .012 * es, .042 * es, .028 * es, HD); ell(G.ball, sk, .131, -.005, -.008, .012 * es, .042 * es, .028 * es, HD);
+  ell(G.ball, M(shadeCol(o.skin, .9)), 0, -.042, .128, .018 * T.nose, .026 * T.nose, .024 * T.nose, HD);
+  var lipc = M(shadeCol(o.skin, .6));
+  ell(G.ball, lipc, 0, -.098, .098, .029, .0075 * T.lips, .012, HD);
+  if (!lite) ell(G.ball, lipc, 0, -.112, .096, .025, .008 * T.lips, .012, HD);
+  var ey = .012, E = T.eyes;
+  if (lite) {
+    var dk = M(0x1a100c);
+    ell(G.ball, dk, -.05, ey, .122, .02 * E, .013 * E, .01, HD); ell(G.ball, dk, .05, ey, .122, .02 * E, .013 * E, .01, HD);
+  } else {
+    ell(G.ball, M(0xffffff), -.05, ey, .119, .029 * E, .017 * E, .012, HD); ell(G.ball, M(0xffffff), .05, ey, .119, .029 * E, .017 * E, .012, HD);
+    var iris = M(0x2a1a12);
+    ell(G.ball, iris, -.05, ey, .128, .0165 * E, .0165 * E, .009, HD); ell(G.ball, iris, .05, ey, .128, .0165 * E, .0165 * E, .009, HD);
+    var lid = M(0x120a08);
+    ell(G.ball, lid, -.05, ey + .014 * E, .124, .033 * E, .005, .012, HD); ell(G.ball, lid, .05, ey + .014 * E, .124, .033 * E, .005, .012, HD);
+    var b1 = ell(G.ball, hair, -.053, ey + .03 + .015 * E, .119, .033, .007, .012, HD), b2 = ell(G.ball, hair, .053, ey + .03 + .015 * E, .119, .033, .007, .012, HD);
+    b1.rotation.z = .1; b2.rotation.z = -.1;
+  }
+  /* hair */
+  var HG = new THREE.Group(); HG.scale.set(FX / .8 * T.hair, FY / .8 * T.hair, 1.01 * T.hair); HD.add(HG);
+  var HS = [1.1 * .8, 1.07 * .8, 1.22 * .8];
+  var hairPiece = function (geo, mat, sc, y, z) { var q = m(geo, mat, 0, y || 0, z === undefined ? -.01 : z, HG); q.scale.set(HS[0] * sc, HS[1] * sc, HS[2] * sc); return q; };
+  var puff = function (x, y, z, r, alt, sy) { return ell(G.pf, alt ? hairL : hair, x, y, z, r, r * (sy || 1), r, HG); };
+  if (style === 'afro') {
+    hairPiece(G.hairB, hair, 1.0); hairPiece(G.hairA, hair, 1.0);
+    ell(G.hairS, hair, 0, .16, -.075, .16, .14, .15, HG);
+    [-1, 1].forEach(function (sd) {
+      var cx = sd * .155, cy = .15, cz = -.07, R = .165;
+      ell(G.hairS, hair, cx, cy, cz, R, R, R, HG);
+      if (!lite) {
+        var n = 16;
+        for (var q = 0; q < n; q++) {
+          var yy = 1 - (q + .5) / n * 1.7, rr = Math.sqrt(1 - yy * yy), ang = q * 2.399963;
+          var dx = Math.cos(ang) * rr, dz = Math.sin(ang) * rr;
+          if (dz > .5 || (dz > .15 && yy < .1)) continue;
+          puff(cx + dx * R * .93, cy + yy * R * .93, cz + dz * R * .93, .06, q % 2);
+        }
+      }
+    });
+    if (!lite) { puff(0, .3, -.07, .07, 1); puff(-.07, .28, -.05, .06, 0); puff(.07, .28, -.05, .06, 0); }
+  } else if (style === 'cap') {
+    hairPiece(G.hairB, hair, 1.0);
+    hairPiece(G.hairA, M(o.top), 1.12, .012);
+    ell(G.ball, M(o.top), 0, .085, .15, .085, .009, .075, HG).rotation.x = -.12;
+  } else {
+    hairPiece(G.hairA, hair, 1.0); hairPiece(G.hairB, hair, 1.0);
+    if (style === 'short' && !lite) for (var ri = 0; ri < 4; ri++) {
+      var th2 = ri * .3, cnt = ri === 0 ? 1 : ri * 5 + 1;
+      for (var j = 0; j < cnt; j++) {
+        var ph = ri === 0 ? 0 : j / cnt * Math.PI * 2;
+        var px = .13 * Math.sin(th2) * Math.sin(ph), py = .17 * Math.cos(th2) + .005, pz = .15 * Math.sin(th2) * Math.cos(ph) - .02;
+        if ((pz > .03 && py < .085) || py < 0) continue;
+        puff(px, py + .01, pz, .042, (ri + j) % 2);
+      }
+    }
+    if (style === 'plain' && !male) ell(G.hairS, hair, 0, -.19, -.095, .12, .27, .065, HG);
+    if (style === 'bun') { puff(0, .2, -.07, .075, 0); if (!lite) puff(.02, .23, -.07, .05, 1); }
+    if (style === 'puffs') [-1, 1].forEach(function (sd) { puff(sd * .13, .17, -.04, .085, 0); if (!lite) { puff(sd * .17, .2, -.03, .05, 1); puff(sd * .11, .23, -.03, .05, 1); } });
+    if (style === 'braids') for (var i = -2; i <= 2; i++) { var br = m(G.braid, hair, i * .045, -.27, -.115 - Math.abs(i) * .004, HG); br.rotation.x = .06; }
+  }
+  /* backpack */
+  if (o.pack) upper.push(ell(G.ball, M(o.pack), 0, 1.95, -.2, .16, .22, .09, g));
+  var dy = (LL - 1) * 1.26;
+  if (dy) upper.forEach(function (u) { u.position.y += dy; });
+  if (T.height !== 1) g.scale.set(T.height, T.height, T.height);
+  g.userData = { legL: legL, legR: legR, armL: armL, armR: armR, ph: Math.random() * 6 };
+  return g;
+}
+function animatePerson(p, speed, dt) {
+  var u = p.userData;
+  u.ph += dt * (3 + speed * 0.9);
+  var amp = Math.min(1, speed / 4) * 0.8;
+  var s = Math.sin(u.ph) * amp;
+  u.legL.rotation.x = s; u.legR.rotation.x = -s;
+  u.armL.rotation.x = -s * 0.8; u.armR.rotation.x = s * 0.8;
+}
+</script>
+<script>
+(function () {
+  if (typeof THREE === 'undefined') { document.getElementById('app').style.display = 'none'; document.getElementById('bar').style.display = 'none'; document.getElementById('fail').style.display = 'block'; return; }
+  var OPT = {
+    skin: [0xf6d3b3, 0xe0ac7e, 0xc68a5e, 0x9c6a48, 0x7a4e34, 0x4a2f20],
+    hair: [0x15101a, 0x4a2c1a, 0xa0522d, 0xe0b252, 0xb02a3a, 0xff7eb6, 0x6b4eff, 0x2f7fff, 0xf2f2f2],
+    top: [0xff7eb6, 0xff4d4d, 0xffb347, 0xffd54a, 0x7be0c3, 0x4fc3f7, 0x6b4eff, 0xd98fc8, 0xffffff, 0x222222, 0x2f8a5a, 0xa8552f],
+    bottom: [0x6b4eff, 0x222222, 0x3b5b9b, 0x2f2f4a, 0xffffff, 0xff7eb6, 0x6e4630, 0x2f8a5a]
+  };
+  var HAIR_BY = {
+    girl: [['bun', 'Bun'], ['afro', 'Afro'], ['puffs', 'Puffs'], ['braids', 'Braids'], ['short', 'Short'], ['plain', 'Long']],
+    boy: [['short', 'Short curls'], ['plain', 'Low cut'], ['afro', 'Afro'], ['braids', 'Braids'], ['cap', 'Cap']]
+  };
+  var SL = [
+    ['Whole body', [['Height', 'height', .85, 1.2], ['Leg length', 'legLen', .8, 1.3], ['Neck length', 'neck', .7, 1.6]]],
+    ['Upper body', [['Shoulders', 'shoulders', .75, 1.3], ['Chest', 'chest', .8, 1.3], ['Waist', 'waist', .7, 1.3], ['Bust (girls)', 'bust', .5, 1.8], ['Arms', 'arm', .7, 1.4]]],
+    ['Hips and legs', [['Hips', 'hips', .8, 1.4], ['Glutes', 'glutes', .5, 1.8], ['Thighs', 'thigh', .8, 1.5], ['Calves', 'calf', .8, 1.3]]],
+    ['Head and face', [['Head size', 'head', .85, 1.25], ['Head width', 'headW', .85, 1.2], ['Eyes', 'eyes', .7, 1.6], ['Nose', 'nose', .6, 1.6], ['Ears', 'ears', .6, 1.6], ['Lips', 'lips', .5, 1.8], ['Hair volume', 'hair', .8, 1.5]]]
+  ];
+  var PRESETS = [
+    ['Default', {}],
+    ['Athletic', { shoulders: 1.1, chest: 1.12, waist: .95, arm: 1.2, thigh: 1.2, calf: 1.1, glutes: 1.2 }],
+    ['Curvy', { waist: .86, hips: 1.18, thigh: 1.25, glutes: 1.45, bust: 1.35, shoulders: .95 }],
+    ['Slim', { shoulders: .92, chest: .92, waist: .92, hips: .92, thigh: .88, calf: .92, arm: .85, glutes: .8, bust: .8 }],
+    ['Tall', { height: 1.1, legLen: 1.15, neck: 1.1 }]
+  ];
+  var look = { gender: 'girl', hairStyle: 'puffs', skin: OPT.skin[3], hair: OPT.hair[0], top: OPT.top[0], bottom: OPT.bottom[2], dress: false };
+  var $ = function (id) { return document.getElementById(id); };
+  var toastT; function toast(t) { var e = $('toast'); e.textContent = t; e.className = 'on'; clearTimeout(toastT); toastT = setTimeout(function () { e.className = ''; }, 2400); }
+  function hex(n) { return '#' + ('000000' + n.toString(16)).slice(-6); }
+
+  /* ---- three.js scene ---- */
+  var canvas = $('c'), renderer, scene = window.scene = new THREE.Scene(), camera, who = null, spin = 0.5, zoom = 1, view = 'full', walking = false, wt = 0;
+  try { renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true }); } catch (e) { document.getElementById('app').style.display = 'none'; $('fail').style.display = 'block'; return; }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  camera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 0.85));
+  var sun = new THREE.DirectionalLight(0xffffff, 0.75); sun.position.set(3, 6, 5); scene.add(sun);
+  var floor = new THREE.Mesh(new THREE.CircleGeometry(1.6, 40), new THREE.MeshLambertMaterial({ color: 0xcfe3df })); floor.rotation.x = -Math.PI / 2; scene.add(floor);
+  function resize() { var s = $('stage'); var w = s.clientWidth, h = s.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+  window.addEventListener('resize', resize); resize();
+
+  function opts() {
+    return { skin: look.skin, top: look.top, bottom: look.bottom, hair: look.hair, hairStyle: look.hairStyle, shoe: 0xffffff, dress: look.dress && look.gender === 'girl', male: look.gender === 'boy' };
+  }
+  function build() {
+    PG2 = {};
+    if (who) { scene.remove(who); }
+    who = makePerson2(opts());
+    who.scale.multiplyScalar(1);
+    scene.add(who);
+    $('json').value = JSON.stringify(tuneOut());
+  }
+  function tuneOut() { var o = {}; for (var k in TUNE_DEFAULT) o[k] = Math.round(TUNE[k] * 100) / 100; return o; }
+  function cam() {
+    var h = TUNE.height, tgt, dist, y;
+    if (view === 'face') { tgt = 2.5 * h; dist = 1.5; y = tgt; }
+    else if (view === 'top') { tgt = 1.95 * h; dist = 3.3; y = tgt; }
+    else { tgt = 1.4 * h; dist = 8.2; y = tgt; }
+    dist = dist / zoom;
+    camera.position.set(0, y + 0.1, dist); camera.lookAt(0, tgt, 0);
+  }
+
+  /* ---- UI ---- */
+  function chips(id, items, cur, fn) {
+    var el = $(id); el.innerHTML = '';
+    items.forEach(function (it) { var b = document.createElement('button'); b.textContent = it[1]; if (it[0] === cur) b.className = 'on'; b.onclick = function () { fn(it[0]); }; el.appendChild(b); });
+  }
+  function swatches(id, key) {
+    var el = $(id); el.innerHTML = '';
+    OPT[key].forEach(function (c) { var i = document.createElement('i'); i.style.background = hex(c); if (look[key] === c) i.className = 'on'; i.onclick = function () { look[key] = c; build(); drawChoices(); }; el.appendChild(i); });
+  }
+  function drawChoices() {
+    chips('gender', [['girl', 'Girl'], ['boy', 'Boy']], look.gender, function (v) { look.gender = v; if (!HAIR_BY[v].some(function (h) { return h[0] === look.hairStyle; })) look.hairStyle = HAIR_BY[v][0][0]; build(); drawChoices(); });
+    chips('outfit', [['tee', 'Tee and trousers'], ['dress', 'Dress (girls)']], look.dress ? 'dress' : 'tee', function (v) { look.dress = v === 'dress'; build(); drawChoices(); });
+    chips('hairStyle', HAIR_BY[look.gender], look.hairStyle, function (v) { look.hairStyle = v; build(); drawChoices(); });
+    swatches('skin', 'skin'); swatches('hair', 'hair'); swatches('top', 'top'); swatches('bottom', 'bottom');
+  }
+  var sliderEls = {};
+  function drawSliders() {
+    var host = $('sliders'); host.innerHTML = '';
+    SL.forEach(function (grp) {
+      var h = document.createElement('h2'); h.textContent = grp[0]; host.appendChild(h);
+      grp[1].forEach(function (s) {
+        var row = document.createElement('div'); row.className = 'row';
+        var lab = document.createElement('label'); lab.textContent = s[0];
+        var inp = document.createElement('input'); inp.type = 'range'; inp.min = s[2]; inp.max = s[3]; inp.step = .01; inp.value = TUNE[s[1]];
+        var v = document.createElement('span'); v.className = 'v'; v.textContent = (+TUNE[s[1]]).toFixed(2);
+        inp.oninput = function () { TUNE[s[1]] = +inp.value; v.textContent = (+inp.value).toFixed(2); build(); };
+        sliderEls[s[1]] = [inp, v];
+        row.appendChild(lab); row.appendChild(inp); row.appendChild(v); host.appendChild(row);
+      });
+    });
+  }
+  function applyTune(o) { setTune(o); for (var k in sliderEls) { sliderEls[k][0].value = TUNE[k]; sliderEls[k][1].textContent = (+TUNE[k]).toFixed(2); } build(); }
+  var pr = $('presets');
+  PRESETS.forEach(function (p) {
+    var b = document.createElement('button'); b.textContent = p[0];
+    b.onclick = function () { var o = {}; for (var k in TUNE_DEFAULT) o[k] = TUNE_DEFAULT[k]; for (var q in p[1]) o[q] = p[1][q]; applyTune(o); toast(p[0] + ' look applied'); };
+    pr.appendChild(b);
+  });
+  $('reset').onclick = function () { applyTune({}); toast('Sliders reset'); };
+  $('save').onclick = function () {
+    try { localStorage.setItem('uniben_tune', JSON.stringify(tuneOut())); toast('Saved. Now reload the game (add ?v=NEW to the link) to see it.'); } catch (e) { toast('Could not save. Is private mode on?'); }
+  };
+  $('copy').onclick = function () {
+    var t = JSON.stringify(tuneOut());
+    var done = function () { toast('Copied. Paste it in the chat.'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, function () { $('json').select(); toast('Select the text below and copy it'); });
+    else { $('json').select(); try { document.execCommand('copy'); done(); } catch (e) { toast('Select the text below and copy it'); } }
+  };
+  [].forEach.call(document.querySelectorAll('#views button'), function (b) {
+    b.onclick = function () { view = b.getAttribute('data-v'); [].forEach.call(document.querySelectorAll('#views button'), function (x) { x.className = x === b ? 'on' : ''; }); cam(); };
+  });
+  $('walkBtn').onclick = function () { walking = !walking; $('walkBtn').className = walking ? 'on' : ''; if (!walking && who) { var u = who.userData; u.legL.rotation.x = u.legR.rotation.x = u.armL.rotation.x = u.armR.rotation.x = 0; } };
+
+  /* drag to turn, pinch / wheel to zoom */
+  var pts = {}, lastD = 0;
+  var st = $('stage');
+  st.addEventListener('pointerdown', function (e) { if (e.target.tagName === 'BUTTON') return; pts[e.pointerId] = { x: e.clientX, y: e.clientY }; try { st.setPointerCapture(e.pointerId); } catch (x) { } lastD = 0; });
+  st.addEventListener('pointermove', function (e) {
+    var p = pts[e.pointerId]; if (!p) return;
+    var ids = Object.keys(pts);
+    if (ids.length === 1) { spin += (e.clientX - p.x) * 0.012; }
+    else if (ids.length === 2) {
+      var a = pts[ids[0]], b = pts[ids[1]];
+      pts[e.pointerId] = { x: e.clientX, y: e.clientY };
+      a = pts[ids[0]]; b = pts[ids[1]];
+      var d = Math.hypot(a.x - b.x, a.y - b.y); if (lastD) { zoom = Math.max(.6, Math.min(3, zoom * d / lastD)); cam(); } lastD = d; return;
+    }
+    pts[e.pointerId] = { x: e.clientX, y: e.clientY };
+  });
+  function up(e) { delete pts[e.pointerId]; lastD = 0; }
+  st.addEventListener('pointerup', up); st.addEventListener('pointercancel', up);
+  st.addEventListener('wheel', function (e) { e.preventDefault(); zoom = Math.max(.6, Math.min(3, zoom * (e.deltaY < 0 ? 1.08 : .93))); cam(); }, { passive: false });
+
+  drawChoices(); drawSliders(); build(); cam();
+  var last = performance.now();
+  (function loop(t) {
+    requestAnimationFrame(loop);
+    var dt = Math.min(.05, (t - last) / 1000); last = t;
+    if (who) { who.rotation.y = spin; if (walking) animatePerson(who, 4, dt); }
+    if (view === 'full') cam();
+    renderer.render(scene, camera);
+  })(last);
+})();
+</script></body></html>
